@@ -164,11 +164,16 @@ Everything written by the pipeline lives under `pipeline/data/` (gitignored):
 ```mermaid
 flowchart TB
   DATA["pipeline/data/"]
-  DATA --> DB["chirplet.sqlite<br/>one row per recording,<br/>idempotent on (source, source_id)"]
-  DATA --> RAW["raw/<br/>downloaded audio, named<br/>by the source's filename"]
-  DATA --> PROC["processed/<br/>DSP outputs (reserved)"]
-  DATA --> CACHE["cache/<br/>API response cache (reserved)"]
+  DATA --> DB["chirplet.sqlite"]
+  DATA --> RAW["raw/"]
+  DATA --> PROC["processed/"]
+  DATA --> CACHE["cache/"]
 ```
+
+- `chirplet.sqlite` holds one row per recording, idempotent on `(source, source_id)`.
+- `raw/` holds the downloaded audio, named by the source's filename.
+- `processed/` is reserved for DSP outputs.
+- `cache/` is reserved for an API response cache.
 
 `raw/` holds 350 files, 324 mp3 and 26 wav.
 The store's `audio_path` column maps each recording to its file; the name on disk is not load-bearing.

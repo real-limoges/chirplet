@@ -22,7 +22,14 @@ function download_recordings(;
     failed = 0
 
     for (i, p) in enumerate(pending)
-        path = dest_path_for(p.source, p.source_id, p.audio_filename)
+        path = try
+            dest_path_for(p.source, p.source_id, p.audio_filename)
+        catch e
+            e isa InterruptException && rethrow()
+            failed += 1
+            @warn "[$i/$total] $(p.source_id) failed: $e"
+            continue
+        end
 
         if isfile(path)
             mark_downloaded(p.source, p.source_id, path)
