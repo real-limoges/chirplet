@@ -30,10 +30,8 @@ function main()
 
     limiter = RateLimiter(api["xc_request_delay"])
 
-    dest_path_for = (source, source_id, audio_filename) -> begin
-        fname = isempty(audio_filename) ? "XC$(source_id).mp3" : audio_filename
-        joinpath(raw_dir, fname)
-    end
+    dest_path_for = (source, source_id, audio_filename) ->
+        audio_dest_path(raw_dir, source_id, audio_filename)
 
     result = download_recordings(
         pending = pending,

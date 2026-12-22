@@ -270,6 +270,45 @@ using Dates
         end
     end
 
+    @testset "audio file names cannot leave raw_dir" begin
+        unsafe = ["../../x", "..", ".", "/etc/passwd", "a/b.mp3", "a\\b.mp3", ""]
+        for name in unsafe
+            @test_throws UnsafeAudioFilename checked_audio_filename(name)
+        end
+        @test checked_audio_filename("XC123-Zonotrichia leucophrys.mp3") == "XC123-Zonotrichia leucophrys.mp3"
+
+        raw_dir = "/data/raw"
+        @test audio_dest_path(raw_dir, "123", "XC123.mp3") == joinpath(raw_dir, "XC123.mp3")
+        @test audio_dest_path(raw_dir, "123", "") == joinpath(raw_dir, "XC123.mp3")
+        @test_throws UnsafeAudioFilename audio_dest_path(raw_dir, "123", "../../x")
+        @test_throws UnsafeAudioFilename audio_dest_path(raw_dir, "123", "/tmp/x.mp3")
+        @test_throws UnsafeAudioFilename audio_dest_path(raw_dir, "../1", "")
+
+        api_record(fname) = Dict(:id => "9", :gen => "Zonotrichia", :sp => "leucophrys",
+                                 :file => "https://xeno-canto.org/9/download", Symbol("file-name") => fname)
+        @test parse_recording(api_record("XC9.mp3"))[2]["audio_filename"] == "XC9.mp3"
+        @test_throws UnsafeAudioFilename parse_recording(api_record("../../x"))
+        @test_throws UnsafeAudioFilename parse_recording(api_record("/etc/passwd"))
+
+        fetched = String[]
+        pending = [
+            (source="xeno-canto", source_id="1", audio_url="u1", audio_filename="../../x"),
+            (source="xeno-canto", source_id="2", audio_url="u2", audio_filename="/abs.mp3"),
+            (source="xeno-canto", source_id="3", audio_url="u3", audio_filename="XC3.mp3"),
+        ]
+        result = @test_logs (:warn, r"UnsafeAudioFilename") (:warn, r"UnsafeAudioFilename") (:info,) begin
+            download_recordings(
+                pending = pending,
+                fetch_audio = (url, path) -> (push!(fetched, path); path),
+                mark_downloaded = (src, sid, path) -> nothing,
+                dest_path_for = (src, sid, fname) -> audio_dest_path(joinpath(tempdir(), "chirplet-raw-absent"), sid, fname),
+            )
+        end
+        @test result.failed == 2
+        @test result.downloaded == 1
+        @test fetched == [joinpath(tempdir(), "chirplet-raw-absent", "XC3.mp3")]
+    end
+
     @testset "throttle!" begin
         limiter = RateLimiter(0.1)
 

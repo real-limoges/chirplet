@@ -67,6 +67,27 @@ function download_audio_file(url::String, dest_path::String)
     dest_path
 end
 
+struct UnsafeAudioFilename <: Exception
+    name::String
+end
+
+Base.showerror(io::IO, e::UnsafeAudioFilename) =
+    print(io, "UnsafeAudioFilename: refusing audio file name $(repr(e.name)); it must be a single non-empty path component")
+
+"""Return `name` unchanged, or throw `UnsafeAudioFilename` if it could leave the directory it is joined to."""
+function checked_audio_filename(name::AbstractString)::String
+    unsafe = isempty(name) || name in (".", "..") ||
+             any(c -> c in ('/', '\\', '\0'), name) || isabspath(name)
+    unsafe && throw(UnsafeAudioFilename(String(name)))
+    String(name)
+end
+
+"""Path under `raw_dir` for a recording's audio; an empty `audio_filename` falls back to `XC<source_id>.mp3`."""
+function audio_dest_path(raw_dir::AbstractString, source_id::AbstractString, audio_filename::AbstractString)
+    fname = isempty(audio_filename) ? "XC$(source_id).mp3" : audio_filename
+    joinpath(raw_dir, checked_audio_filename(fname))
+end
+
 function _parse_duration(s::AbstractString)::Union{Float64,Nothing}
     isempty(s) && return nothing
     parts = split(s, ":")
@@ -129,6 +150,7 @@ function parse_recording(data)::Tuple{RecordingMeta,Dict{String,String}}
         v = string(get(data, api_key, ""))
         isempty(v) || (provenance[prov_key] = v)
     end
+    haskey(provenance, "audio_filename") && checked_audio_filename(provenance["audio_filename"])
 
     (meta, provenance)
 end
