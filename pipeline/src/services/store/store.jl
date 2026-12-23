@@ -114,12 +114,23 @@ function pending_downloads(store::Store)
     pending
 end
 
+struct NoSuchRecording <: Exception
+    source::String
+    source_id::String
+end
+
+Base.showerror(io::IO, e::NoSuchRecording) =
+    print(io, "NoSuchRecording: no stored recording with source $(repr(e.source)) and id $(repr(e.source_id))")
+
+"""Record `audio_path` for one stored recording and return `:marked`; throw `NoSuchRecording` if none matches."""
 function mark_downloaded!(store::Store, source::String, source_id::String, audio_path::String)
-    DBInterface.execute(
+    updated = DBInterface.execute(
         store.db,
-        "UPDATE recordings SET audio_path = ?, downloaded = 1 WHERE source = ? AND source_id = ?",
+        "UPDATE recordings SET audio_path = ?, downloaded = 1 WHERE source = ? AND source_id = ? RETURNING source_id",
         [audio_path, source, source_id],
-    )
+    ) |> collect
+    isempty(updated) && throw(NoSuchRecording(source, source_id))
+    :marked
 end
 
 function query_recordings(store::Store; filter::Union{RecordingFilter,Nothing}=nothing)
