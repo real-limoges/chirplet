@@ -27,7 +27,7 @@ Both are Julia.
 
 | Repo | Language | Role |
 |---|---|---|
-| **chirplet** (this) | Julia | Acquisition, chirplet decomposition, spatial fitting; ships an offline pipeline and a Cloud Run prediction API |
+| **Chirplet** (this) | Julia | Acquisition, chirplet decomposition, spatial fitting; ships an offline pipeline and a Cloud Run prediction API |
 | [**fugue**](https://github.com/real-limoges/fugue) | Elixir (Phoenix LiveView) | Serves the `/lab/chirplet` page; its browser code draws the map, plays the audio, and calls the Chirplet API directly |
 | [**glissando**](https://github.com/real-limoges/glissando) | Rust | GAMLSS library; a sibling project, **not on Chirplet's critical path**, since prediction is server-side in Julia |
 
@@ -75,17 +75,24 @@ It wraps third-party packages (`SQLite.jl`, `HTTP.jl`, `JSON3.jl`) behind small,
   - `query_recordings` accepts a `RecordingFilter` for in-database filtering and returns a `DataFrame`.
   - `pending_downloads` selects rows with `downloaded = 0`, parses each `provenance_json`, and yields `(source, source_id, audio_url, audio_filename)` tuples.
     A row with no `audio_url` is skipped with a warning naming its `source_id`.
-  - `mark_downloaded!` sets `audio_path` and `downloaded = 1` once a file lands.
+  - `mark_downloaded!` sets `audio_path` and `downloaded = 1` once a file lands, and returns `:marked`.
+    It throws `NoSuchRecording` when no row has that `source` and `source_id`.
   - `save_recording`'s `ON CONFLICT` clause deliberately does not overwrite `audio_path` or `downloaded`, so a re-acquire never clobbers download progress.
 - **`acquisition/`**: the xeno-canto API v3 client.
-  - `XenoCantoConfig` holds the base URL, API key and request delay.
+  - `XenoCantoConfig` holds the base URL, API key, request delay, and `HttpDeadlines`.
+  - Every HTTP call goes through `http_get(url, deadlines)`, which sets a connect deadline and a whole-response deadline from `HttpDeadlines`.
+    `HttpDeadlines` refuses a zero or negative value, since HTTP.jl reads 0 as no deadline.
+    A missed deadline throws `RequestTimedOut`, naming the URL, the phase (`:connect` or `:read`), and the seconds allowed.
   - `RateLimiter` and `throttle!` enforce spacing between requests.
+    `throttle!` sleeps for `throttle_wait(limiter, time())`, the pure part that says how long a request must wait.
   - `build_query(species, cfg)` produces the v3 tag-based query string: `gen:"Zonotrichia" sp:"leucophrys"`, with ` ssp:"..."` appended only when a subspecies is set.
     Free-text v2-style queries do not work in v3.
-  - `fetch_page(cfg, limiter, query, page)` returns `(Vector{Tuple{RecordingMeta,Dict{String,String}}}, total_pages)`: each recording is paired with its provenance dict.
-    A parse failure on one recording is logged and skipped, not fatal.
+  - `fetch_page(cfg, limiter, query, page)` returns the named tuple `(; recordings, skipped, total_pages)`.
+    `recordings` is a `Vector{Tuple{RecordingMeta,Dict{String,String}}}`, pairing each recording with its provenance dict.
+    A parse failure on one recording is logged with a warning and counted in `skipped`, not fatal.
   - `parse_recording(data)` maps one JSON record to `(RecordingMeta, provenance)`.
-  - `download_audio_file(url, dest)` GETs to a `.tmp` file and atomically `mv`s it into place, so an interrupted download leaves nothing half-written.
+    It throws `MissingSourceId` (via `checked_source_id`) when the record's `id` is absent, null or blank, so such a record is skipped rather than stored under an empty key.
+  - `download_audio_file(url, dest, deadlines)` GETs to a `.tmp` file and atomically `mv`s it into place, so an interrupted download leaves nothing half-written.
 
 ### Workflows: `pipeline/src/workflows/`
 
@@ -98,7 +105,7 @@ There are two:
 
 ```julia
 acquire_recordings(;
-    fetch_page,         # (species, page) -> (Vector{(RecordingMeta, provenance)}, total_pages)
+    fetch_page,         # (species, page) -> (; recordings, skipped, total_pages)
     save_recording,     # (Recording) -> ()
     filter::RecordingFilter,
     species::Species,
@@ -108,16 +115,17 @@ acquire_recordings(;
 download_recordings(;
     pending,            # iterable of (source, source_id, audio_url, audio_filename)
     fetch_audio,        # (url, path) -> path
-    mark_downloaded,    # (source, source_id, path) -> ()
+    mark_downloaded,    # (source, source_id, path) -> :marked
     dest_path_for,      # (source, source_id, audio_filename) -> String
     throttle = () -> nothing,
 ) -> DownloadResult
 ```
 
 `acquire_recordings` walks pages, applies the filter in memory, and writes through the injected sink.
+Its `AcquisitionResult` counts `total_fetched`, `total_skipped` (records the client could not parse), `total_matched`, `total_saved`, and `pages_fetched`.
 `download_recordings` iterates the pending tuples.
 A file already on disk is marked downloaded and counted as skipped, which is what makes the job resumable; anything else is throttled, fetched, and marked.
-Per-file errors are counted as `failed` rather than raised, except `InterruptException`, which is re-raised so Ctrl-C still works.
+Per-file errors, including `RequestTimedOut` and `NoSuchRecording`, are counted as `failed` and logged by name rather than raised, except `InterruptException`, which is re-raised so Ctrl-C still works.
 
 In production the scripts wire these to the xeno-canto client and the SQLite store; in tests they get plain closures, so workflow tests touch no store at all.
 The workflows themselves never import either.
@@ -133,7 +141,7 @@ There are two entry points, `acquire.jl` and `download.jl`.
 After the run it prints a summary: totals, then subspecies counts, quality counts and the lat/lng range over recordings with coordinates, quality C or better, and song.
 
 `download.jl` takes no flags.
-It reads `[paths]` and `[api]`, opens the store, and hands `pending_downloads(store)` to `download_recordings` with `download_audio_file` as the fetcher.
+It reads `[paths]`, `[api]`, and `[http]`, opens the store, and hands `pending_downloads(store)` to `download_recordings` with `download_audio_file` under the configured deadlines as the fetcher.
 It is resumable, so re-running it after an interrupt is safe.
 
 Both guard execution with `if abspath(PROGRAM_FILE) == @__FILE__`, so they can be `include`d in the REPL without auto-running.
@@ -153,6 +161,9 @@ Adding a new workflow means adding a new script that reads the sections it cares
 
 `pipeline/config/default.toml` ships with defaults targeting White-crowned Sparrow, all subspecies (`target_subspecies = ""`), US only, quality C or better, song only.
 The corpus those defaults produced is 350 US recordings with a mixed subspecies breakdown, and no larger corpus is planned.
+
+The `[http]` section sets `connect_timeout` (10 seconds) and `read_timeout` (300 seconds, for a whole response, audio included).
+Both scripts build `HttpDeadlines` from it; there is no default in code.
 
 The xeno-canto API key comes only from the `XENOCANTO_API_KEY` environment variable; the config file has no key slot.
 v3 requires a key on every request.
@@ -206,9 +217,19 @@ The consumer of the HTTP request and response shape is Fugue's browser code, so 
 ## Testing
 
 `Pkg.test()` runs `pipeline/test/runtests.jl`, the standard Julia test driver.
+Each testset is a `@deadline_testset` with a 300-second deadline.
+A testset that passes it ends the run with exit status 1 and prints the testset's name.
+The deadline is a timer on the event loop, so it catches a testset stuck waiting on I/O but not a loop that never yields.
 The Domain and Workflow layers are designed to be tested without IO: workflow tests pass closures for `fetch_page` and `save_recording` rather than touching the network or disk.
 The store is tested against a temporary SQLite file.
-There are no recorded HTTP fixtures, and the xeno-canto client's network paths are untested.
+There are no recorded HTTP fixtures.
+`fetch_page` is tested against a local `HTTP.serve!` stub for its parse and skip behavior; the query string it sends is untested.
+The download path runs end to end against the same kind of stub, with a temporary raw directory and a temporary SQLite file.
+`download_audio_file` is tested for a 200, a 404, a directory it cannot write, and a server that hangs up mid-body; after each failure no file is left at the destination.
+`download_recordings` is tested with the real store and fetcher: a file already on disk is marked downloaded and counted as skipped, a 404 is counted as failed and stays pending, and a cut-off download is never marked done.
+A stub that accepts connections and never answers shows that `download_audio_file` and `fetch_page` throw `RequestTimedOut` and that `download_recordings` counts the file as failed.
+That test passes a one-second read deadline through the same required parameter production uses; the other HTTP tests use the deadlines in `config/default.toml`.
+`mark_downloaded!` is tested for the row it updates and for `NoSuchRecording` when nothing matches, and `save_recording` for keeping a row's `downloaded` flag and `audio_path` when the recording is saved again.
 
 ## CI
 

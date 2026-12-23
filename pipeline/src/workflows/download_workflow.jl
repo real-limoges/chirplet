@@ -12,7 +12,7 @@ end
 function download_recordings(;
     pending,                 # iterable of (source, source_id, audio_url, audio_filename)
     fetch_audio,             # (url, path) -> path
-    mark_downloaded,         # (source, source_id, path) -> nothing
+    mark_downloaded,         # (source, source_id, path) -> :marked
     dest_path_for,           # (source, source_id, audio_filename) -> String
     throttle = () -> nothing,
 )
@@ -31,14 +31,13 @@ function download_recordings(;
             continue
         end
 
-        if isfile(path)
-            mark_downloaded(p.source, p.source_id, path)
-            skipped += 1
-            continue
-        end
-
-        throttle()
         try
+            if isfile(path)
+                mark_downloaded(p.source, p.source_id, path)
+                skipped += 1
+                continue
+            end
+            throttle()
             fetch_audio(p.audio_url, path)
             mark_downloaded(p.source, p.source_id, path)
             downloaded += 1

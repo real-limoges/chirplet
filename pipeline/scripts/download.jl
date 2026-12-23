@@ -29,13 +29,14 @@ function main()
     @info "$(length(pending)) recordings pending download"
 
     limiter = RateLimiter(api["xc_request_delay"])
+    deadlines = HttpDeadlines(toml["http"])
 
     dest_path_for = (source, source_id, audio_filename) ->
         audio_dest_path(raw_dir, source_id, audio_filename)
 
     result = download_recordings(
         pending = pending,
-        fetch_audio = download_audio_file,
+        fetch_audio = (url, path) -> download_audio_file(url, path, deadlines),
         mark_downloaded = (src, sid, path) -> mark_downloaded!(store, src, sid, path),
         dest_path_for = dest_path_for,
         throttle = () -> throttle!(limiter),

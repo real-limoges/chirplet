@@ -13,6 +13,10 @@ cache_dir = "data/cache"
 xc_base_url = "https://xeno-canto.org/api/3/recordings"
 xc_request_delay = 3.6                                  # seconds between requests
 
+[http]
+connect_timeout = 10  # seconds to open a connection
+read_timeout = 300    # seconds to receive a whole response, audio files included
+
 [species]
 target_genus = "Zonotrichia"
 target_species = "leucophrys"

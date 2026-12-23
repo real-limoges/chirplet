@@ -40,6 +40,7 @@ function main(args=ARGS)
         base_url = api["xc_base_url"],
         api_key = api_key,
         request_delay = api["xc_request_delay"],
+        deadlines = HttpDeadlines(toml["http"]),
     )
 
     species = Species(
